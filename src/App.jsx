@@ -1,225 +1,223 @@
-import React, { useState, useEffect } from "react";
-import { auth, db, storage } from "./firebase"; 
+import React, { useEffect, useMemo, useState } from "react";
+import { auth, db } from "./firebase";
 import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signOut,
-  onAuthStateChanged,
-  updateProfile,
-sendEmailVerification,sendPasswordResetEmail,
-reload
+  createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut,
+  onAuthStateChanged, updateProfile, sendEmailVerification,
+  sendPasswordResetEmail, reload
 } from "firebase/auth";
-import { 
-  collection, 
-  addDoc, 
-  getDocs, 
-  setDoc, 
-  doc, 
-  query, 
-  orderBy,
-  updateDoc,
-  deleteDoc,
-  getDoc
+import {
+  collection, addDoc, getDocs, setDoc, doc, query, orderBy,
+  updateDoc, deleteDoc, getDoc
 } from "firebase/firestore";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import "./App.css";
 
 const CATEGORIES = ["All", "Electronics", "Books", "Fashion", "Hostel Items", "Food/Groceries", "Others"];
 const ADMIN_EMAIL = "sagewitty53@gmail.com";
+const CLOUDINARY_URL = "https://api.cloudinary.com/v1_1/domjyslu0/image/upload";
+const CLOUDINARY_PRESET = "unikart_upload";
 
 function App() {
-  // --- AUTH STATES ---
   const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
   const [matricNumber, setMatricNumber] = useState("");
   const [whatsappNumber, setWhatsappNumber] = useState("");
-  const [fullName, setFullName] = useState(""); 
-  const [view, setView] = useState("home"); // "home", "about", "admin"
+  const [view, setView] = useState("home");
 
-  // --- MARKETPLACE STATES ---
   const [items, setItems] = useState([]);
-  const [adminUsers, setAdminUsers] = useState([]); 
+  const [adminUsers, setAdminUsers] = useState([]);
   const [itemName, setItemName] = useState("");
   const [itemPrice, setItemPrice] = useState("");
   const [itemCategory, setItemCategory] = useState("Electronics");
   const [itemDescription, setItemDescription] = useState("");
   const [itemImage, setItemImage] = useState(null);
   const [uploading, setUploading] = useState(false);
-
-  // --- SEARCH, FILTERS &WISHLIST ---
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
-  const [wishlist, setWishlist] = useState(() => {
-    const saved = localStorage.getItem("uniKart_wishlist");
-    return saved ? JSON.parse(saved) : [];
-  });
   const [showWishlistOnly, setShowWishlistOnly] = useState(false);
-const [selectedImage, setSelectedImage] = useState(null);
+  const [selectedImage, setSelectedImage] = useState(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [notice, setNotice] = useState("");
 
-  // Monitor Authentication State change
+  const [wishlist, setWishlist] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("uniKart_wishlist") || "[]");
+    } catch {
+      return [];
+    }
+  });
+
+  const isAdmin = user?.email === ADMIN_EMAIL;
+
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+    const unsubscribe = onAuthStateChanged(auth, currentUser => {
       setUser(currentUser);
+      setAuthLoading(false);
     });
-    return () => unsubscribe();
+    return unsubscribe;
   }, []);
 
-  // Sync wishlist to local storage
   useEffect(() => {
     localStorage.setItem("uniKart_wishlist", JSON.stringify(wishlist));
   }, [wishlist]);
 
-  // Fetch Marketplace Items from Firestore
+  useEffect(() => {
+    if (!user || !user.emailVerified) return;
+    fetchItems();
+    if (isAdmin) fetchAdminData();
+  }, [user, view]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   const fetchItems = async () => {
     try {
       const q = query(collection(db, "items"), orderBy("createdAt", "desc"));
-      const querySnapshot = await getDocs(q);
-      const itemsList = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      setItems(itemsList);
-    } catch (err) {
-      console.error("Error fetching items:", err);
+      const snapshot = await getDocs(q);
+      setItems(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    } catch (error) {
+      console.error("Error fetching marketplace items:", error);
+      setNotice("Could not load listings. Please refresh and try again.");
     }
   };
 
-  // Fetch verified users for admin overview
   const fetchAdminData = async () => {
-    if (user && user.email === ADMIN_EMAIL) {
-      try {
-        const usersSnapshot = await getDocs(collection(db, "users"));
-        setAdminUsers(usersSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-      } catch (err) {
-        console.error(err);
-      }
+    if (!isAdmin) return;
+    try {
+      const snapshot = await getDocs(collection(db, "users"));
+      setAdminUsers(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    } catch (error) {
+      console.error("Admin data error:", error);
     }
   };
 
-  useEffect(() => {
-    if (user) {
-      fetchItems();
-      if (user.email === ADMIN_EMAIL) {
-        fetchAdminData();
-      }
-    }
-  }, [user, view]);
+  const filteredItems = useMemo(() => items.filter(item => {
+    const name = (item.name || "").toLowerCase();
+    const description = (item.description || "").toLowerCase();
+    const term = searchQuery.toLowerCase().trim();
+    return (!term || name.includes(term) || description.includes(term)) &&
+      (selectedCategory === "All" || item.category === selectedCategory) &&
+      (!showWishlistOnly || wishlist.includes(item.id));
+  }), [items, searchQuery, selectedCategory, showWishlistOnly, wishlist]);
 
-  // --- AUTHENTICATION ACTIONS ---
-  const handleSignUp = async () => {
-    if (!fullName || !email || !password || !matricNumber || !whatsappNumber) {
-      alert("Please fill all registration fields");
+  const handleSignUp = async event => {
+    event.preventDefault();
+    if (!fullName.trim() || !email.trim() || !password || !matricNumber.trim() || !whatsappNumber.trim()) {
+      setNotice("Please complete every registration field.");
       return;
     }
-    let phone = whatsappNumber.trim();
-    if (phone.startsWith("0")) phone = "234" + phone.substring(1);
-
+    let phone = whatsappNumber.trim().replace(/\s+/g, "");
+    if (phone.startsWith("0")) phone = "234" + phone.slice(1);
     try {
-      const res = await createUserWithEmailAndPassword(auth, email, password);
-await updateProfile(res.user, { displayName: fullName.trim() });
-await sendEmailVerification(res.user, {
-  url: "https://sage-unikart.vercel.app",
-  handleCodeInApp: false
-});
-      await setDoc(doc(db, "users", res.user.uid), {
-        uid: res.user.uid,
-        name: fullName.trim(),
-        email: email.trim(),
-        matricNumber: matricNumber.trim(),
-        whatsapp: phone
+      const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await updateProfile(result.user, { displayName: fullName.trim() });
+      await setDoc(doc(db, "users", result.user.uid), {
+        uid: result.user.uid, name: fullName.trim(), email: email.trim(),
+        matricNumber: matricNumber.trim(), whatsapp: phone
       });
-      alert("Account registered successfully on sage-uniKart!");
-    } catch (err) {
-      alert(err.message);
+      await sendEmailVerification(result.user, {
+        url: "https://sage-unikart.vercel.app",
+        handleCodeInApp: false
+      });
+      setNotice("Account created. Check your email to verify your account.");
+    } catch (error) {
+      setNotice(error.message);
     }
   };
 
-  const handleSignIn = async () => {
-    if (!email || !password) return alert("Please enter email and password");
+  const handleSignIn = async event => {
+    event.preventDefault();
+    if (!email.trim() || !password) {
+      setNotice("Enter your email and password.");
+      return;
+    }
     try {
-      await signInWithEmailAndPassword(auth, email, password);
-    } catch (err) {
-      alert(err.message);
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+    } catch (error) {
+      setNotice(error.message);
     }
   };
-const handlePasswordReset = async () => {
-  if (!email.trim()) {
-    return alert("Please enter your email address first.");
-  }
 
-  try {
-    await sendPasswordResetEmail(auth, email.trim());
-    alert("Password reset email sent. Check your inbox and Spam folder.");
-  } catch (err) {
-    alert("Password reset failed: " + err.message);
-  }
-};  const checkEmailVerification = async () => {
+  const handlePasswordReset = async () => {
+    if (!email.trim()) return setNotice("Enter your email address first.");
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setNotice("Password reset email sent. Check your inbox and Spam folder.");
+    } catch (error) {
+      setNotice(error.message);
+    }
+  };
+
+  const checkEmailVerification = async () => {
     if (!auth.currentUser) return;
-
-    await reload(auth.currentUser);
-
-    if (auth.currentUser.emailVerified) {
-      alert("Email verified successfully! Welcome to sage-uniKart.");
-      setUser(auth.currentUser);
-    } else {
-      alert("Your email is not verified yet. Please check your inbox.");
+    try {
+      await reload(auth.currentUser);
+      if (auth.currentUser.emailVerified) {
+        setUser({ ...auth.currentUser });
+        setNotice("Email verified. Welcome to Sage UniKart!");
+      } else {
+        setNotice("Your email is not verified yet. Check your inbox.");
+      }
+    } catch (error) {
+      setNotice(error.message);
     }
   };
+
+  const resendVerification = async () => {
+    try {
+      await sendEmailVerification(auth.currentUser);
+      setNotice("Verification email sent again.");
+    } catch (error) {
+      setNotice(error.message);
+    }
+  };
+
   const handleSignOut = async () => {
     await signOut(auth);
     setView("home");
+    setMobileMenuOpen(false);
   };
 
-  // --- MARKETPLACE MANAGEMENT ACTIONS ---
-  const addItem = async () => {
-    if (!itemName || !itemPrice || !itemDescription || !itemImage) {
-      alert("Please enter all details and upload an image");
+  const addItem = async event => {
+    event?.preventDefault();
+    if (!itemName.trim() || !itemPrice || Number(itemPrice) <= 0 || !itemDescription.trim() || !itemImage) {
+      setNotice("Enter the product details and choose an image.");
       return;
     }
     setUploading(true);
     try {
-      const userDoc = await getDoc(doc(db, "users", user.uid));
-      const userData = userDoc.exists() ? userDoc.data() : {};
-
-// 1. Upload directly to your free Cloudinary account instead
-const formData = new FormData();
-formData.append("file", itemImage); // Fits your existing state variable name 'itemImage'
-formData.append("upload_preset", "unikart_upload");
-
-const clResponse = await fetch("https://api.cloudinary.com/v1_1/domjyslu0/image/upload", {
-  method: "POST",
-  body: formData
-});
-
-const clData = await clResponse.json();
-
-if (!clData.secure_url) {
-  throw new Error("Cloudinary upload failed: " + (clData.error?.message || "Unknown error"));
-}
-
-// 2. Capture the newly generated live web link
-const imageUrl = clData.secure_url; 
-
+      const userSnapshot = await getDoc(doc(db, "users", user.uid));
+      const userData = userSnapshot.exists() ? userSnapshot.data() : {};
+      const formData = new FormData();
+      formData.append("file", itemImage);
+      formData.append("upload_preset", CLOUDINARY_PRESET);
+      const response = await fetch(CLOUDINARY_URL, { method: "POST", body: formData });
+      const cloudData = await response.json();
+      if (!response.ok || !cloudData.secure_url) {
+        throw new Error(cloudData.error?.message || "Image upload failed.");
+      }
+      const sellerPhone = isAdmin
+        ? "2349035861907"
+        : (userData.whatsapp || (whatsappNumber.startsWith("0") ? "234" + whatsappNumber.slice(1) : whatsappNumber));
       await addDoc(collection(db, "items"), {
-        name: itemName.trim(),
-        price: Number(itemPrice),
-        category: itemCategory,
-        description: itemDescription.trim(),
-        imageUrl: imageUrl,
-sellerUid: user.uid,
-sellerEmail: user.email,
-// If it's you (the admin), it forces your number. Otherwise, it uses the vendor's database number!
-sellerPhone: user.email === ADMIN_EMAIL ? "2349035861907" : (whatsappNumber || userData.whatsapp || "2348000000000"),
-isSold: false,
-        createdAt: new Date().toISOString()
+        name: itemName.trim(), price: Number(itemPrice), category: itemCategory,
+        description: itemDescription.trim(), imageUrl: cloudData.secure_url,
+        sellerUid: user.uid, sellerEmail: user.email, sellerPhone,
+        isSold: false, createdAt: new Date().toISOString()
       });
-
-      setItemName("");
-      setItemPrice("");
-      setItemDescription("");
-      setItemImage(null);
-      alert("Product item posted successfully!");
-      fetchItems();
-    } catch (err) {
-      alert(err.message);
+      setItemName(""); setItemPrice(""); setItemDescription(""); setItemImage(null);
+      const fileInput = document.getElementById("product-image");
+      if (fileInput) fileInput.value = "";
+      await fetchItems();
+      setNotice("Your product is now listed!");
+    } catch (error) {
+      setNotice(error.message);
     } finally {
       setUploading(false);
     }
@@ -228,500 +226,158 @@ isSold: false,
   const toggleSoldStatus = async (itemId, currentStatus) => {
     try {
       await updateDoc(doc(db, "items", itemId), { isSold: !currentStatus });
-      fetchItems();
-    } catch (err) {
-      alert("Failed updating status: " + err.message);
+      await fetchItems();
+    } catch (error) {
+      setNotice("Could not update listing: " + error.message);
     }
   };
 
-  const deleteListing = async (itemId) => {
-    if (window.confirm("Are you sure you want to delete this product listing?")) {
+  const deleteListing = async itemId => {
+    if (!window.confirm("Delete this product listing?")) return;
+    try {
       await deleteDoc(doc(db, "items", itemId));
-      fetchItems();
-    }
-  };
-const deleteUserRecord = async (userId, userFullName) => {
-if (user.email !== ADMIN_EMAIL) {
-alert("Admin access only.");
-return;
-}
-
-if (!window.confirm("WARNING: Permanently terminate ${userFullName}'s account? This cannot be undone.")) {
-return;
-}
-
-try {
-const idToken = await user.getIdToken();
-
-const response = await fetch("/api/terminate-user", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${idToken}`
-  },
-  body: JSON.stringify({ userId })
-});
-
-const result = await response.json();
-
-if (!response.ok) {
-  throw new Error(result.error || "Account termination failed.");
-}
-
-alert("User account terminated successfully.");
-await fetchAdminData();
-
-} catch (err) {
-alert("Termination failed: " + err.message);
-}
-};
-
-  const toggleWishlist = (id) => {
-    if (wishlist.includes(id)) {
-      setWishlist(wishlist.filter(item => item !== id));
-    } else {
-      setWishlist([...wishlist, id]);
+      await fetchItems();
+      setNotice("Listing deleted.");
+    } catch (error) {
+      setNotice("Could not delete listing: " + error.message);
     }
   };
 
-  // --- RENDERING FILTERS ---
-  const filteredItems = items.filter(item => {
-    const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          item.description.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesCategory = selectedCategory === "All" || item.category === selectedCategory;
-    const matchesWishlist = !showWishlistOnly || wishlist.includes(item.id);
-    return matchesSearch && matchesCategory && matchesWishlist;
-  });
+  const deleteUserRecord = async (userId, userFullName) => {
+    if (!isAdmin) return setNotice("Admin access only.");
+    if (!window.confirm(`Permanently terminate ${userFullName}'s account? This cannot be undone.`)) return;
+    try {
+      const idToken = await user.getIdToken();
+      const response = await fetch("/api/terminate-user", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ userId })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Account termination failed.");
+      setNotice("User account terminated.");
+      await fetchAdminData();
+    } catch (error) {
+      setNotice("Termination failed: " + error.message);
+    }
+  };
 
-  // --- GATEWAY SCREEN: LOGIN / SIGN UP ---
+  const toggleWishlist = id => {
+    setWishlist(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
+  };
+
+  if (authLoading) {
+    return <div className="loading-screen"><div className="brand-mark">S</div><span>Preparing your campus marketplace…</span></div>;
+  }
+
   if (!user) {
     return (
-      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", minHeight: "100vh", backgroundColor: "#0f172a", padding: "20px" }}>
-        <div style={{ background: "#1e293b", padding: "35px", borderRadius: "16px", boxShadow: "0 10px 25px rgba(0,0,0,0.3)", width: "100%", maxWidth: "400px", color: "#fff", boxSizing: "border-box" }}>
-          <h2 style={{ textAlign: "center", margin: "0 0 5px 0", color: "#38bdf8", fontSize: "1.8rem", fontWeight: "800" }}>sage-uniKart 🛒</h2>
-          <p style={{ textAlign: "center", color: "#94a3b8", margin: "0 0 25px 0", fontSize: "0.9rem" }}>Campus Commerce Made Secure</p>
+      <main className="auth-shell">
+        <div className="auth-decoration auth-decoration-one" />
+        <div className="auth-decoration auth-decoration-two" />
+        <section className="auth-card">
+          <div className="brand-lockup"><div className="brand-mark">S</div><span>sage<span className="brand-light">uniKart</span></span></div>
+          <div className="eyebrow">CAMPUS COMMERCE, REIMAGINED</div>
+          <h1>{isSignUp ? "Create your campus profile." : "Your campus marketplace."}</h1>
+          <p className="auth-subtitle">Discover useful finds, sell what you no longer need, and connect with your campus community.</p>
+          <form onSubmit={isSignUp ? handleSignUp : handleSignIn} className="auth-form">
+            {isSignUp && <>
+              <label>Full name<input value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Your full name" /></label>
+              <label>Matric number<input value={matricNumber} onChange={e => setMatricNumber(e.target.value)} placeholder="Your matric number" /></label>
+              <label>WhatsApp number<input value={whatsappNumber} onChange={e => setWhatsappNumber(e.target.value)} placeholder="080…" inputMode="tel" /></label>
+            </>}
+            <label>Student email<input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@school.edu" /></label>
+            <label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter your password" /></label>
+            <button className="button button-primary button-full" type="submit">{isSignUp ? "Create account" : "Sign in"} <span>→</span></button>
+          </form>
+          {!isSignUp && <button className="text-button reset-button" onClick={handlePasswordReset}>Forgot password?</button>}
+          <div className="auth-switch">{isSignUp ? "Already have an account?" : "New to Sage UniKart?"} <button onClick={() => setIsSignUp(!isSignUp)}>{isSignUp ? "Sign in" : "Create an account"}</button></div>
+          <div className="auth-footnote"><span className="secure-dot" /> Built for safer campus trading</div>
+        </section>
+        {notice && <div className="toast">{notice}</div>}
+      </main>
+    );
+  }
 
-          {isSignUp && (
-            <input
-              placeholder="Full Name"
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              style={{ width: "100%", padding: "12px", margin: "8px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }}
-            />
-          )}
+  if (!user.emailVerified) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-card verification-card">
+          <div className="brand-mark large-mark">✉</div>
+          <div className="eyebrow">ONE QUICK STEP</div>
+          <h1>Verify your email.</h1>
+          <p className="auth-subtitle">We sent a verification link to <strong>{user.email}</strong>. Verify your address to unlock the marketplace.</p>
+          <button className="button button-primary button-full" onClick={checkEmailVerification}>I've verified my email</button>
+          <button className="button button-secondary button-full" onClick={resendVerification}>Resend verification email</button>
+          <button className="text-button" onClick={handleSignOut}>Sign out</button>
+        </section>
+        {notice && <div className="toast">{notice}</div>}
+      </main>
+    );
+  }
 
-          <input 
-            placeholder="Student Email" 
-            type="email" 
-            value={email} 
-            onChange={(e) => setEmail(e.target.value)} 
-            style={{ width: "100%", padding: "12px", margin: "8px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }}
-          />
-          
-          <input 
-            placeholder="Password" 
-            type="password" 
-            value={password} 
-            onChange={(e) => setPassword(e.target.value)} 
-            style={{ width: "100%", padding: "12px", margin: "8px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }}
-          />
+  const firstName = user.displayName?.trim().split(" ")[0] || "there";
 
-          {isSignUp && (
-            <>
-              <input 
-                placeholder="Matric Number" 
-                type="text" 
-                value={matricNumber} 
-                onChange={(e) => setMatricNumber(e.target.value)} 
-                style={{ width: "100%", padding: "12px", margin: "8px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }}
-          />
-              <input
-                placeholder="WhatsApp Phone (e.g. 080...)"
-                type="text"
-                value={whatsappNumber}
-                onChange={(e) => setWhatsappNumber(e.target.value)}
-                style={{ width: "100%", padding: "12px", margin: "8px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }}
-              />
-            </>
-          )}
-
-                    <button
-            onClick={isSignUp ? handleSignUp : handleSignIn}
-            style={{ width: "100%", padding: "14px", marginTop: "15px", background: "#0284c7", color: "white", border: "none", borderRadius: "8px", cursor: "pointer", fontWeight: "bold", fontSize: "1rem" }}
-          >
-            {isSignUp ? "Register Campus Profile" : "Secure Login"}
-          </button>{!isSignUp && (
-  <p
-    onClick={handlePasswordReset}
-    style={{
-      textAlign: "center",
-      color: "#38bdf8",
-      cursor: "pointer",
-      marginTop: "12px"
-    }}
-  >
-    Forgot Password?
-  </p>
-)}
-
-          <p style={{ textAlign: "center", fontSize: "0.9rem", marginTop: "20px", cursor: "pointer", color: "#38bdf8" }} onClick={() => setIsSignUp(!isSignUp)}>
-            {isSignUp ? "Already have an account? Sign In" : "New vendor? Create profile here"}
-          </p>
-                </div>
-      </div>
-      );
-}
-
-if (!user.emailVerified) {
   return (
-    <div style={{ display: "flex", justifyContent: "center", alignItems: "center", minHeight: "100vh", backgroundColor: "#0f172a", padding: "20px" }}>
-      <div style={{ background: "#1e293b", padding: "35px", borderRadius: "16px", boxShadow: "0 10px 25px rgba(0,0,0,0.3)", width: "100%", maxWidth: "400px", color: "#fff", boxSizing: "border-box", textAlign: "center" }}>
-        
-        <div style={{ fontSize: "3rem", marginBottom: "10px" }}>📧</div>
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand-lockup" href="#top" onClick={() => setView("home")}><div className="brand-mark">S</div><span>sage<span className="brand-light">uniKart</span></span></a>
+        <nav className={`desktop-nav ${mobileMenuOpen ? "nav-open" : ""}`}>
+          <button className={view === "home" ? "nav-link active" : "nav-link"} onClick={() => { setView("home"); setMobileMenuOpen(false); }}>Marketplace</button>
+          <button className={view === "about" ? "nav-link active" : "nav-link"} onClick={() => { setView("about"); setMobileMenuOpen(false); }}>About</button>
+          {isAdmin && <button className={view === "admin" ? "nav-link active" : "nav-link"} onClick={() => { setView("admin"); setMobileMenuOpen(false); }}>Admin</button>}
+        </nav>
+        <div className="topbar-right"><div className="user-chip"><span className="avatar">{firstName.charAt(0).toUpperCase()}</span><span className="user-name">Hi, {firstName}</span></div><button className="signout-button" onClick={handleSignOut}>Sign out</button><button className="menu-toggle" onClick={() => setMobileMenuOpen(!mobileMenuOpen)} aria-label="Toggle menu">☰</button></div>
+      </header>
 
-        <h2 style={{ color: "#38bdf8", marginBottom: "10px" }}>
-          Verify Your Email
-        </h2>
-
-        <p style={{ color: "#cbd5e1", lineHeight: "1.6" }}>
-          We've sent a verification link to:
-        </p>
-
-        <p style={{ color: "#fff", fontWeight: "bold", wordBreak: "break-word" }}>
-          {user.email}
-        </p>
-
-        <p style={{ color: "#94a3b8", fontSize: "0.9rem", lineHeight: "1.5" }}>
-          Please check your inbox and click the verification link before accessing sage-uniKart.
-        </p>
-
-        <button
-          onClick={checkEmailVerification}
-          style={{ width: "100%", padding: "14px", marginTop: "15px", background: "#0284c7", color: "white", border: "none", borderRadius: "8px", cursor: "pointer", fontWeight: "bold", fontSize: "1rem" }}
-        >
-          I've Verified My Email
-        </button>
-
-        <button
-          onClick={async () => {
-            try {
-              await sendEmailVerification(auth.currentUser);
-              alert("Verification email sent again. Please check your inbox.");
-            } catch (err) {
-              alert(err.message);
-            }
-          }}
-          style={{ width: "100%", padding: "12px", marginTop: "10px", background: "transparent", color: "#38bdf8", border: "1px solid #38bdf8", borderRadius: "8px", cursor: "pointer", fontWeight: "bold" }}
-        >
-          Resend Verification Email
-        </button>
-
-        <button
-          onClick={handleSignOut}
-          style={{ width: "100%", padding: "12px", marginTop: "10px", background: "#334155", color: "white", border: "none", borderRadius: "8px", cursor: "pointer" }}
-        >
-          Sign Out
-        </button>
-
-      </div>
-    </div>
-  );
-}
-
-// --- CORE SYSTEM INTERFACE AREA ---
-return (
-
-    <div style={{ fontFamily: "'Segoe UI', Roboto, sans-serif", backgroundColor: "#0f172a", color: "#f8fafc", minHeight: "100vh", paddingBottom: "60px" }}>
-      
-      {/* GLOBAL APPLICATION TOP-NAVIGATION HEADER */}
-      <div style={{ background: "#1e293b", padding: "15px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", boxShadow: "0 4px 12px rgba(0,0,0,0.2)", position: "sticky", top: 0, zIndex: 100 }}>
-        <div>
-  <h1 style={{ margin: 0, fontSize: "1.3rem", fontWeight: 800, color: "#38bdf8", letterSpacing: "0.5px" }}>sage-uniKart 🛒</h1>
-  <p style={{ margin: "4px 0 0 0", fontSize: "0.8rem", color: "#94a3b8" }}>
-    Hi, {user.displayName?.trim().split(" ")[0] || "there"} 👋
-  </p>
-</div>
-        
-        <div style={{ display: "flex", gap: "6px" }}>
-          <button onClick={() => setView("home")} style={{ background: view === "home" ? "#38bdf8" : "#334155", color: view === "home" ? "#0f172a" : "#fff", border: "none", padding: "8px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem", fontWeight: "bold", transition: "all 0.2s" }}>Home</button>
-          <button onClick={() => setView("about")} style={{ background: view === "about" ? "#38bdf8" : "#334155", color: view === "about" ? "#0f172a" : "#fff", border: "none", padding: "8px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem", fontWeight: "bold", transition: "all 0.2s" }}>About</button>
-          
-          {/* SECURE ADMIN GATECHECK FOR YOUR LOGGED EMAIL */}
-          {user.email === ADMIN_EMAIL && (
-            <button onClick={() => setView("admin")} style={{ background: view === "admin" ? "#f59e0b" : "#b45309", color: "white", border: "none", padding: "8px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem", fontWeight: "900" }}>👑 Admin</button>
-          )}
-          
-          <button onClick={handleSignOut} style={{ background: "#ef4444", color: "white", border: "none", padding: "8px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem", fontWeight: "bold" }}>Exit</button>
-        </div>
-      </div>
-
-      <div style={{ maxWidth: "600px", margin: "20px auto", padding: "0 15px", boxSizing: "border-box" }}>
-        
-        {/* VIEW DETOUR 1: SYSTEM MASTER ADMINISTRATIVE PRIVILEGE VIEW */}
-        {view === "admin" && user.email === ADMIN_EMAIL ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-            <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", border: "1px solid #f59e0b" }}>
-              <h2 style={{ margin: 0, color: "#f59e0b", fontSize: "1.4rem", fontWeight: "800" }}>Admin Command Dashboard</h2>
-              <p style={{ color: "#94a3b8", fontSize: "0.85rem", margin: "5px 0 0 0" }}>System Control: Active Listings ({items.length}) | Registered Profiles ({adminUsers.length})</p>
+      <main className="main-content" id="top">
+        {view === "admin" && isAdmin ? (
+          <section className="page-section">
+            <div className="page-heading"><div><div className="eyebrow">SYSTEM MANAGEMENT</div><h1>Admin command centre</h1><p>Monitor marketplace activity and manage campus accounts.</p></div><span className="admin-badge">ADMIN ACCESS</span></div>
+            <div className="stats-grid"><div className="stat-card"><span>Total listings</span><strong>{items.length}</strong></div><div className="stat-card"><span>Registered profiles</span><strong>{adminUsers.length}</strong></div><div className="stat-card"><span>Saved listings</span><strong>{wishlist.length}</strong></div></div>
+            <div className="panel"><div className="panel-heading"><div><div className="eyebrow">USER DIRECTORY</div><h2>Registered campus users</h2></div><span className="count-pill">{adminUsers.length} profiles</span></div>
+              {adminUsers.length === 0 ? <div className="empty-state">No user records found.</div> : <div className="user-table">{adminUsers.map(u => <div className="user-row" key={u.id}><div className="avatar">{(u.name || "?").charAt(0).toUpperCase()}</div><div className="user-row-info"><strong>{u.name || "Unnamed user"}</strong><span>{u.email} · {u.matricNumber}</span><small>WhatsApp: +{u.whatsapp}</small></div><button className="button button-danger button-small" onClick={() => deleteUserRecord(u.id, u.name)}>Terminate</button></div>)}</div>}
             </div>
-
-            <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", boxShadow: "0 4px 6px rgba(0,0,0,0.1)" }}>
-              <h3 style={{ marginTop: 0, color: "#38bdf8", fontSize: "1.1rem", borderBottom: "1px solid #334155", paddingBottom: "8px" }}>Registered Campus Users</h3>
-              {adminUsers.length === 0 ? (
-                <p style={{ color: "#94a3b8", fontSize: "0.9rem" }}>No users registered in database records.</p>
-              ) : (
-                adminUsers.map(u => (
-                  <div key={u.id} style={{ padding: "12px 0", borderBottom: "1px solid #334155", fontSize: "0.85rem" }}>
-                    <div style={{ fontWeight: "bold", color: "#f8fafc" }}>{u.name}</div>
-                    <div style={{ color: "#94a3b8", marginTop: "3px" }}>Email: {u.email} | Matric: {u.matricNumber}</div>
-                    <div style={{ color: "#38bdf8", marginTop: "2px" }}>WhatsApp Connection Base: +{u.whatsapp}</div> 
-<button
-onClick={() => deleteUserRecord(u.id, u.name)}
-style={{ background: "#ef4444", color: "white", border: "none", padding: "4px 10px", borderRadius: "6px", cursor: "pointer", fontSize: "0.75rem", fontWeight: "bold", marginTop: "8px" }}
->
-Terminate Account
-</button>
-                  </div>
-                ))
-              )}
-            </div>
-
-          </div>
+          </section>
         ) : view === "about" ? (
-          /* VIEW DETOUR 2: TERMS, SERVICES & TRUST PARAMETERS */
-          <div style={{ background: "#1e293b", padding: "25px", borderRadius: "12px", border: "1px solid #334155" }}>
-            <h2 style={{ marginTop: 0, color: "#38bdf8", fontWeight: "800" }}>About sage-uniKart</h2>
-            <p style={{ lineHeight: "1.6", color: "#cbd5e1", fontSize: "0.95rem" }}>sage-uniKart is a high-performance student marketplace optimized for secure peer commerce within our local campus community.</p>
-            
-            <h3 style={{ color: "#f43f5e", marginTop: "25px", fontSize: "1.1rem" }}>⚠️ Absolute Marketplace Safety Laws</h3>
-            <ul style={{ lineHeight: "1.8", paddingLeft: "20px", color: "#94a3b8", fontSize: "0.9rem" }}>
-              <li>Always schedule physical meets within well-lit public campus locations.</li>
-              <li>Thoroughly inspect the operation and build quality of an item before payment.</li>
-              <li>Never make deposit commitments or wire delivery logistics cash in advance.</li>
-            </ul>
-          </div>
+          <section className="page-section about-page"><div className="eyebrow">OUR COMMUNITY</div><h1>Campus commerce,<br /><span className="gradient-text">made more connected.</span></h1><p className="about-lead">Sage UniKart is a student marketplace designed to make buying and selling within the campus community simpler and more accessible.</p><div className="safety-panel"><div className="safety-icon">✦</div><div><h2>Trade smart. Meet safe.</h2><ul><li>Arrange meetings in well-lit, public campus locations.</li><li>Inspect an item carefully before making payment.</li><li>Avoid advance deposits or sending delivery money to unknown sellers.</li><li>Keep conversations and agreements clear with the seller.</li></ul></div></div></section>
         ) : (
-          /* VIEW DETOUR 3: LIVE MAIN MARKETPLACE DISCOVERY HUB */
-          <div style={{ display: "flex", flexDirection: "column", gap: "25px" }}>
-            
-            {/* POST NEW LISTING FORM PANEL */}
-            <div style={{ background: "#1e293b", padding: "20px", borderRadius: "12px", boxShadow: "0 4px 6px rgba(0,0,0,0.1)", border: "1px solid #334155" }}>
-              <h3 style={{ marginTop: 0, color: "#f8fafc", fontSize: "1.2rem", fontWeight: 700, marginBottom: "15px", textAlign: "center" }}>Sell an Item</h3>
-              
-              <input type="text" placeholder="Item Name (e.g., Scientific Calculator)" value={itemName} onChange={(e) => setItemName(e.target.value)} style={{ width: "100%", padding: "12px", margin: "6px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }} />
-              <input type="number" placeholder="Price (₦)" value={itemPrice} onChange={(e) => setItemPrice(e.target.value)} style={{ width: "100%", padding: "12px", margin: "6px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }} />
-              
-              <select value={itemCategory} onChange={(e) => setItemCategory(e.target.value)} style={{ width: "100%", padding: "12px", margin: "6px 0", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }}>
-                {CATEGORIES.slice(1).map(cat => <option key={cat} value={cat}>{cat}</option>)}
-              </select>
-
-              <textarea placeholder="Item Description (specify condition, modifications, etc.)" value={itemDescription} onChange={(e) => setItemDescription(e.target.value)} style={{ width: "100%", padding: "12px", margin: "6px 0", borderRadius: "8px", border: "1px solid #334155", height: "80px", resize: "none", boxSizing: "border-box", color: "#fff", backgroundColor: "#0f172a", fontSize: "1rem" }} />
-              
-              <div style={{ margin: "12px 0" }}>
-                <span style={{ fontSize: "0.85rem", color: "#94a3b8", display: "block", marginBottom: "5px" }}>Upload Image Asset:</span>
-                <input type="file" onChange={(e) => setItemImage(e.target.files[0])} style={{ width: "100%", fontSize: "0.85rem", color: "#cbd5e1" }} />
-              </div>
-
-              <button onClick={addItem} disabled={uploading} style={{ width: "100%", padding: "12px", background: "#16a34a", color: "white", border: "none", borderRadius: "8px", fontWeight: "bold", cursor: uploading ? "not-allowed" : "pointer", fontSize: "1rem" }}>
-                {uploading ? "Uploading Product..." : "List Product Item"}
-              </button>
-            </div>
-
-            {/* HIGH-PERFORMANCE DISCOVERY MATRIX (SEARCH, FILTERS, WISHLIST SWITCH) */}
-            <div style={{ background: "#1e293b", padding: "15px", borderRadius: "12px", border: "1px solid #334155" }}>
-              <input 
-                type="text" 
-                placeholder="🔍 Search active marketplace..." 
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{ width: "100%", padding: "12px", borderRadius: "8px", border: "1px solid #334155", boxSizing: "border-box", fontSize: "0.95rem", color: "#fff", backgroundColor: "#0f172a", marginBottom: "12px" }}
-              />
-
-              {/* HORIZONTAL CATEGORY SLIDER */}
-              <div style={{ display: "flex", gap: "8px", overflowX: "auto", paddingBottom: "6px", scrollbarWidth: "none" }}>
-                {CATEGORIES.map(cat => (
-                  <button 
-                    key={cat} 
-                    onClick={() => setSelectedCategory(cat)}
-                    style={{ background: selectedCategory === cat ? "#38bdf8" : "#0f172a", color: selectedCategory === cat ? "#0f172a" : "#94a3b8", border: "none", padding: "6px 14px", borderRadius: "20px", cursor: "pointer", whiteSpace: "nowrap", fontSize: "0.8rem", fontWeight: "bold" }}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px", borderTop: "1px solid #334155", paddingTop: "10px" }}>
-                <span style={{ fontSize: "0.8rem", color: "#94a3b8" }}>Found {filteredItems.length} active matching logs</span>
-                <button 
-                  onClick={() => setShowWishlistOnly(!showWishlistOnly)}
-                  style={{ background: "transparent", border: "none", color: showWishlistOnly ? "#f43f5e" : "#94a3b8", cursor: "pointer", fontWeight: "bold", fontSize: "0.85rem" }}
-                >
-                  {showWishlistOnly ? "❤️ Showing Saved Items" : "🤍 View Wishlist"}
-                </button>
-              </div>
-            </div>
-
-{/* LIVE DYNAMIC LISTINGS FEED STREAM */}
-<div style={{ 
-  display: "grid", 
-  gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", 
-  gap: "20px",
-  padding: "5px"
-}}>
-{filteredItems.length === 0 ? (
-    <p style={{ color: "#94a3b8", textAlign: "center", background: "#1e293b", padding: "40px", borderRadius: "12px", border: "1px solid #334155" }}>No matching listings found.</p>
-  ) : (
-filteredItems.map((item) => {
-  const isOwner = user.uid === item.sellerUid;
-  const isSaved = wishlist.includes(item.id);
-
-  return (
-<div key={item.id} style={{ background: "#1e293b", borderRadius: "16px", overflow: "hidden", boxShadow: "0 4px 15px rgba(0,0,0,0.2)", border: "1px solid #334155", display: "flex", flexDirection: "column", opacity: item.isSold ? 0.6 : 1, position: "relative" }}>            
-                      
-                      {/* WISHLIST FLOATING ACTION TRIGGER */}
-                      <button 
-                        onClick={() => toggleWishlist(item.id)}
-                        style={{ position: "absolute", top: "12px", right: "12px", background: "rgba(15, 23, 42, 0.6)", border: "none", width: "36px", height: "36px", borderRadius: "50%", display: "flex", justifyContent: "center", alignItems: "center", cursor: "pointer", zIndex: 10, fontSize: "1.1rem" }}
-                      >
-                        {isSaved ? "❤️" : "🤍"}
-                      </button>
-
-{/* CARD CANVAS FRAME FOR SYSTEM PRODUCT IMAGE */}
-<div style={{ width: "100%", height: "230px", backgroundColor: "#334155", position: "relative" }}>
-<img 
-  src={item.imageUrl} 
-  alt="" 
-  onClick={() => setSelectedImage(item.imageUrl)}
-  style={{ width: "100%", height: "100%", objectFit: "cover", cursor: "pointer" }} 
-/>
-                        
-                        {/* CONDITIONAL SYSTEM BANNER FOR SOLD ARTIFACTS */}
-                        {item.isSold && (
-                          <div style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(15,23,42,0.75)", display: "flex", justifyContent: "center", alignItems: "center", color: "#f43f5e", fontWeight: "900", fontSize: "1.8rem", letterSpacing: "2px" }}>
-                            SOLD OUT
-                          </div>
-                        )}
-
-                        <span style={{ position: "absolute", bottom: "10px", left: "10px", background: "#0f172a", color: "#38bdf8", fontSize: "0.7rem", fontWeight: "bold", padding: "4px 10px", borderRadius: "6px" }}>
-                          {item.category || "General"}
-                        </span>
-                      </div>
-
-                      {/* DATA SPECIFICATION INVENTORY REGION */}
-                      <div style={{ padding: "20px" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
-                          <h4 style={{ margin: 0, color: "#f8fafc", fontSize: "1.2rem", fontWeight: "700" }}>{item.name}</h4>
-                          <span style={{ color: "#38bdf8", fontWeight: "800", fontSize: "1.25rem" }}>₦{item.price.toLocaleString()}</span>
-                        </div>
-
-                        <p style={{ margin: "0 0 20px 0", color: "#cbd5e1", fontSize: "0.9rem", lineHeight: "1.5" }}>{item.description}</p>
-                        
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid #334155", paddingTop: "15px" }}>
-                          <span style={{ fontSize: "0.75rem", color: "#94a3b8", maxWidth: "160px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Seller: {item.sellerEmail}</span>
-                          
-{/* DYNAMIC CARD ACTION CONTROL MATRIX */}
-{isOwner || user.email === ADMIN_EMAIL ? (
-  <div style={{ display: "flex", gap: "6px" }}>
-    {isOwner && (
-      <button
-        onClick={() => toggleSoldStatus(item.id, item.isSold)}
-        style={{
-          background: item.isSold ? "#64748b" : "#ea580c",
-          color: "white",
-          border: "none",
-          padding: "6px 12px",
-          borderRadius: "6px",
-          cursor: "pointer",
-          fontSize: "0.75rem",
-          fontWeight: "bold"
-        }}
-      >
-        {item.isSold ? "Relist" : "Mark Sold"}
-      </button>
-    )}
-    <button
-      onClick={() => deleteListing(item.id)}
-      style={{ background: "#ef4444", color: "white", border: "none", padding: "6px 12px", borderRadius: "6px", cursor: "pointer", fontSize: "0.75rem", fontWeight: "bold" }}
-    >
-      Delete
-    </button>
-  </div>
-) : (
-  !item.isSold && (
-    <a
-      href={`https://wa.me/${item.sellerPhone}?text=Hello!%20I%20am%20interested%20in%20"${encodeURIComponent(item.name)}"`}
-      target="_blank"
-      rel="noopener noreferrer"
-      style={{ background: "#25D366", color: "white", textDecoration: "none", padding: "8px 16px", borderRadius: "6px", fontSize: "0.85rem", fontWeight: "bold", display: "flex", alignItems: "center", gap: "6px" }}
-    >
-      Buy via WhatsApp 💬
-    </a>
-  )
-)}
-
-                        </div>
-
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-          </div>
+          <>
+            <section className="hero-section">
+              <div className="hero-copy"><div className="eyebrow"><span className="live-dot" /> YOUR CAMPUS. YOUR MARKETPLACE.</div><h1>Find it. Sell it.<br /><span className="gradient-text">Make campus life easier.</span></h1><p>Discover student essentials, find great deals, and give your pre-loved items a new home.</p><div className="hero-actions"><button className="button button-primary" onClick={() => document.getElementById("marketplace")?.scrollIntoView({ behavior: "smooth" })}>Explore marketplace <span>↘</span></button><span className="hero-note">A smarter way to trade on campus.</span></div></div>
+              <div className="hero-art"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="hero-product product-one">🎧</div><div className="hero-product product-two">📚</div><div className="hero-product product-three">👟</div><div className="hero-center"><span>SK</span><small>CAMPUS<br />MARKET</small></div><div className="floating-tag">Discover something good <span>✦</span></div></div>
+            </section>
+            <section className="quick-stats"><div><strong>{items.length}</strong><span>Marketplace listings</span></div><div><strong>{CATEGORIES.length - 1}</strong><span>Shopping categories</span></div><div><strong>24/7</strong><span>Browse anytime</span></div></section>
+            <section className="market-section" id="marketplace">
+              <div className="section-heading"><div><div className="eyebrow">THE CAMPUS MARKET</div><h2>Explore the marketplace</h2><p>Good finds are closer than you think.</p></div><button className="wishlist-toggle" onClick={() => setShowWishlistOnly(!showWishlistOnly)}>{showWishlistOnly ? "♥ Saved items" : "♡ Wishlist"} <span>{wishlist.length}</span></button></div>
+              <div className="market-toolbar"><div className="search-box"><span>⌕</span><input value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Search products, books, electronics…" /><kbd>⌕</kbd></div><div className="category-list">{CATEGORIES.map(cat => <button key={cat} onClick={() => setSelectedCategory(cat)} className={selectedCategory === cat ? "category-chip selected" : "category-chip"}>{cat}</button>)}</div></div>
+              <div className="results-line"><span>{showWishlistOnly ? "Your saved items" : selectedCategory === "All" ? "Recently listed" : selectedCategory}</span><span>{filteredItems.length} {filteredItems.length === 1 ? "item" : "items"} found</span></div>
+              {filteredItems.length === 0 ? <div className="empty-state"><div className="empty-icon">⌕</div><h3>No listings found</h3><p>Try another search or category, or check back later for new finds.</p></div> : <div className="product-grid">{filteredItems.map(item => {
+                const isOwner = user.uid === item.sellerUid;
+                const isSaved = wishlist.includes(item.id);
+                return <article className={`product-card ${item.isSold ? "sold-card" : ""}`} key={item.id}>
+                  <div className="product-image-wrap"><img src={item.imageUrl} alt={item.name} onClick={() => setSelectedImage(item.imageUrl)} loading="lazy" /><span className="product-category">{item.category || "General"}</span><button className={`save-button ${isSaved ? "saved" : ""}`} onClick={() => toggleWishlist(item.id)} aria-label="Toggle wishlist">{isSaved ? "♥" : "♡"}</button>{item.isSold && <div className="sold-overlay">SOLD</div>}</div>
+                  <div className="product-info"><div className="product-title-row"><h3>{item.name}</h3><strong>₦{Number(item.price || 0).toLocaleString("en-NG")}</strong></div><p className="product-description">{item.description}</p><div className="product-footer"><span className="seller-label">By {item.sellerEmail || "Campus seller"}</span>{isOwner || isAdmin ? <div className="owner-actions">{isOwner && <button className="button button-small button-muted" onClick={() => toggleSoldStatus(item.id, item.isSold)}>{item.isSold ? "Relist" : "Mark sold"}</button>}<button className="button button-small button-danger" onClick={() => deleteListing(item.id)}>Delete</button></div> : !item.isSold && <a className="button button-whatsapp button-small" href={`https://wa.me/${item.sellerPhone}?text=${encodeURIComponent(`Hello! I am interested in "${item.name}"`)}`} target="_blank" rel="noopener noreferrer">WhatsApp seller ↗</a>}</div></div>
+                </article>;
+              })}</div>}
+            </section>
+            <section className="sell-section"><div className="sell-intro"><div className="eyebrow">HAVE SOMETHING TO SELL?</div><h2>Turn unused into <span className="gradient-text">useful.</span></h2><p>List an item for your campus community. Add clear details and a good photo to help buyers find it.</p><div className="sell-perk">✦ &nbsp;Simple listing · Direct seller contact</div></div>
+              <form className="sell-form" onSubmit={addItem}><div className="form-heading"><div><span className="eyebrow">NEW LISTING</span><h3>List your item</h3></div><span className="step-number">01 / 01</span></div>
+                <label>Item name<input value={itemName} onChange={e => setItemName(e.target.value)} placeholder="e.g. Scientific calculator" /></label>
+                <div className="form-two-col"><label>Price (₦)<input type="number" min="1" value={itemPrice} onChange={e => setItemPrice(e.target.value)} placeholder="e.g. 15000" /></label><label>Category<select value={itemCategory} onChange={e => setItemCategory(e.target.value)}>{CATEGORIES.slice(1).map(cat => <option key={cat}>{cat}</option>)}</select></label></div>
+                <label>Description<textarea value={itemDescription} onChange={e => setItemDescription(e.target.value)} placeholder="Describe the condition and any important details…" rows="3" /></label>
+                <label className="upload-label" htmlFor="product-image"><span className="upload-icon">＋</span><span><strong>{itemImage ? itemImage.name : "Add product photos"}</strong><small>{itemImage ? "Image selected — ready to upload" : "Choose a clear image from your device"}</small></span><span className="upload-action">Browse</span></label><input id="product-image" className="file-input" type="file" accept="image/*" onChange={e => setItemImage(e.target.files?.[0] || null)} />
+                <button className="button button-primary button-full" type="submit" disabled={uploading}>{uploading ? "Uploading your listing…" : "Publish listing"} <span>↗</span></button>
+                <p className="form-footnote">By publishing, you agree to trade responsibly and follow the campus safety guidelines.</p>
+              </form>
+            </section>
+          </>
         )}
-      </div>
-{/* FULL SCREEN IMAGE VIEWER MODAL */}
-{selectedImage && (
-  <div 
-    onClick={() => setSelectedImage(null)}
-    style={{
-      position: "fixed",
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      backgroundColor: "rgba(15, 23, 42, 0.95)",
-      display: "flex",
-      justifyContent: "center",
-      alignItems: "center",
-      zIndex: 2000,
-      padding: "20px",
-      cursor: "zoom-out"
-    }}
-  >
-    <img 
-      src={selectedImage} 
-      alt="Preview" 
-      style={{
-        maxWidth: "100%",
-        maxHeight: "90vh",
-        borderRadius: "12px",
-        boxShadow: "0 10px 30px rgba(0,0,0,0.5)",
-        objectFit: "contain"
-      }}
-    />
-    <button
-      onClick={() => setSelectedImage(null)}
-      style={{
-        position: "absolute",
-        top: "20px",
-        right: "20px",
-        background: "rgba(255,255,255,0.1)",
-        border: "none",
-        color: "white",
-        fontSize: "1.5rem",
-        width: "40px",
-        height: "40px",
-        borderRadius: "50%",
-        cursor: "pointer"
-      }}
-    >
-      ✕
-    </button>
-  </div>
-)}
+      </main>
+      <footer className="site-footer"><a className="brand-lockup" href="#top"><div className="brand-mark">S</div><span>sage<span className="brand-light">uniKart</span></span></a><span>Campus commerce, made more connected.</span><span>© {new Date().getFullYear()} Sage UniKart</span></footer>
+      {selectedImage && <div className="image-modal" onClick={() => setSelectedImage(null)}><button aria-label="Close image">×</button><img src={selectedImage} alt="Product preview" /></div>}
+      {notice && <div className="toast">{notice}</div>}
+      <nav className="mobile-bottom-nav"><button className={view === "home" ? "mobile-active" : ""} onClick={() => setView("home")}><span>⌂</span>Home</button><button onClick={() => { setView("home"); document.getElementById("marketplace")?.scrollIntoView({ behavior: "smooth" }); }}><span>⌕</span>Explore</button><button onClick={() => { setView("home"); document.querySelector(".sell-section")?.scrollIntoView({ behavior: "smooth" }); }}><span>＋</span>Sell</button><button onClick={() => setShowWishlistOnly(!showWishlistOnly)}><span>♡</span>Saved</button></nav>
     </div>
   );
 }
